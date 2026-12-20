@@ -612,8 +612,626 @@ private fun HomeTab(
     val moods = listOf("Todo", "Relax", "Para dormir", "Fiesta")
     var selectedMood by remember { mutableStateOf("Todo") }
 
-        LazyColumn(
+           LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(18.dp, 16.dp, 18.dp, 175.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "Inicio",
+                    color = Color.White,
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                if (!isConnected) {
+                    Box(
+                        modifier = Modifier
+                            .panchiwaGlass(CircleShape)
+                            .clickable { onConnectSpotify() }
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            "Conectar Spotify",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(moods) { mood ->
+                    val selected = mood == selectedMood
+                    Box(
+                        modifier = Modifier
+                            .then(
+                                if (selected) Modifier.clip(CircleShape).background(Color.White)
+                                else Modifier.panchiwaGlass(CircleShape)
+                            )
+                            .clickable { selectedMood = mood }
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            mood,
+                            color = if (selected) Color.Black else Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+
+        if (playlists.isNotEmpty()) {
+            item {
+                Text(
+                    "Tus Playlists",
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            items(playlists.take(4)) { pl ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .panchiwaGlass(RoundedCornerShape(16.dp))
+                        .clickable { onSelectPlaylist(pl) }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF7B61FF).copy(alpha = 0.35f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.QueueMusic, null, tint = Color.White)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        pl.name,
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(Icons.Default.PlayArrow, null, tint = Color.White.copy(alpha = 0.7f))
+                }
+            }
+        }
+
+        item {
+            Text(
+                "Escuchado recientemente",
+                color = Color.White,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        items(recentTracks) { track ->
+            val isCurrent = track.id == currentTrack.id
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .panchiwaGlass(RoundedCornerShape(18.dp))
+                    .clickable { onSelectTrack(track) }
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TrackThumb(
+                    bitmap = null,
+                    color = track.accentColor,
+                    modifier = Modifier.size(50.dp).clip(RoundedCornerShape(10.dp))
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        track.title,
+                        color = if (isCurrent) Color(0xFFB5A4FF) else Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        "${track.artist} · ${track.album}",
+                        color = Color.White.copy(alpha = 0.65f),
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(
+                    formatMs(track.durationMs),
+                    color = Color.White.copy(alpha = 0.55f),
+                    fontSize = 12.sp
+                )
+            }
+        }
+    }
+}
+
+// ---------- TAB 2: REPLAY ----------
+@Composable
+private fun ReplayTab(
+    topTracks: List<PanchiwaTrack>,
+    topArtists: List<PanchiwaArtist>,
+    selectedRange: TimeRange,
+    onSelectRange: (TimeRange) -> Unit,
+    onSelectTrack: (PanchiwaTrack) -> Unit,
+    onSaveTopPlaylist: () -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(18.dp, 16.dp, 18.dp, 175.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "Replay",
+                    color = Color.White,
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Box(
+                    modifier = Modifier
+                        .panchiwaGlass(CircleShape)
+                        .clickable { onSaveTopPlaylist() }
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        "Guardar Playlist",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(TimeRange.values().toList()) { range ->
+                    val active = range == selectedRange
+                    Box(
+                        modifier = Modifier
+                            .then(
+                                if (active) Modifier.clip(CircleShape).background(Color(0xFF7B61FF))
+                                else Modifier.panchiwaGlass(CircleShape)
+                            )
+                            .clickable { onSelectRange(range) }
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            range.label,
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+
+        if (topArtists.isNotEmpty()) {
+            item {
+                Text(
+                    "Top Artistas",
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(topArtists) { artist ->
+                        Box(
+                            modifier = Modifier
+                                .panchiwaGlass(RoundedCornerShape(16.dp))
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                artist.name,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Text(
+                "Top Canciones",
+                color = Color.White,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        itemsIndexed(topTracks) { index, track ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .panchiwaGlass(RoundedCornerShape(16.dp))
+                    .clickable { onSelectTrack(track) }
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "${index + 1}",
+                    color = Color.White.copy(alpha = 0.7f),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.width(28.dp)
+                )
+                TrackThumb(
+                    bitmap = null,
+                    color = track.accentColor,
+                    modifier = Modifier.size(46.dp).clip(RoundedCornerShape(10.dp))
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        track.title,
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        track.artist,
+                        color = Color.White.copy(alpha = 0.65f),
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ---------- TAB 3: BIBLIOTECA ----------
+@Composable
+private fun LibraryTab(
+    playlists: List<PanchiwaPlaylist>,
+    topArtistName: String,
+    onSelectPlaylist: (PanchiwaPlaylist) -> Unit,
+    onConnectSpotify: () -> Unit,
+    isConnected: Boolean
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(18.dp, 16.dp, 18.dp, 175.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            Text(
+                "Biblioteca",
+                color = Color.White,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .panchiwaGlass(RoundedCornerShape(20.dp))
+                    .padding(16.dp)
+            ) {
+                Text(
+                    "Artista destacado",
+                    color = Color.White.copy(alpha = 0.65f),
+                    fontSize = 12.sp
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    topArtistName,
+                    color = Color.White,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        if (!isConnected) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .panchiwaGlass(RoundedCornerShape(18.dp))
+                        .clickable { onConnectSpotify() }
+                        .padding(18.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "Conecta tu cuenta de Spotify para ver tus playlists",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        } else if (playlists.isEmpty()) {
+            item {
+                Text(
+                    "Aún no tienes playlists cargadas.",
+                    color = Color.White.copy(alpha = 0.65f),
+                    fontSize = 14.sp
+                )
+            }
+        } else {
+            items(playlists) { pl ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .panchiwaGlass(RoundedCornerShape(16.dp))
+                        .clickable { onSelectPlaylist(pl) }
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.LibraryMusic, null, tint = Color.White.copy(alpha = 0.85f))
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        pl.name,
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(Icons.Default.PlayArrow, null, tint = Color.White.copy(alpha = 0.65f))
+                }
+            }
+        }
+    }
+}
+
+// ---------- TAB 4: BUSCAR ----------
+@Composable
+private fun SearchTab(
+    token: String?,
+    onSelectTrack: (PanchiwaTrack) -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 18.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Text(
+            "Buscar",
+            color = Color.White,
+            fontSize = 28.sp,
+            fontWeight = FontWeight.Bold
+        )
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = { Text("Buscar canción o artista...", color = Color.White.copy(alpha = 0.5f)) },
+            leadingIcon = { Icon(Icons.Default.Search, null, tint = Color.White.copy(alpha = 0.7f)) },
+            singleLine = true,
+            shape = RoundedCornerShape(20.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = Color.White,
+                unfocusedTextColor = Color.White,
+                focusedBorderColor = Color(0xFF7B61FF),
+                unfocusedBorderColor = Color.White.copy(alpha = 0.25f)
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
+        if (token == null) {
+            Text(
+                "Conecta Spotify para buscar en el catálogo completo.",
+                color = Color.White.copy(alpha = 0.65f),
+                fontSize = 13.sp
+            )
+        } else {
+            Text(
+                if (query.isBlank()) "Escribe el nombre de una canción o artista."
+                else "Listo para buscar \"$query\".",
+                color = Color.White.copy(alpha = 0.65f),
+                fontSize = 13.sp
+            )
+        }
+    }
+}
+
+// ---------- REPRODUCTOR COMPLETO ----------
+@Composable
+private fun NowPlayingView(
+    track: PanchiwaTrack,
+    bitmap: ImageBitmap?,
+    isPlaying: Boolean,
+    positionMs: Long,
+    lyricsPreview: String?,
+    onSeek: (Long) -> Unit,
+    onTogglePlay: () -> Unit,
+    onNext: () -> Unit,
+    onPrev: () -> Unit,
+    onBack: () -> Unit,
+    onOpenSheet: (SheetType) -> Unit
+) {
+    val maxMs = track.durationMs.coerceAtLeast(1L)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 24.dp, vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.Default.KeyboardArrowDown, null, tint = Color.White, modifier = Modifier.size(30.dp))
+            }
+            Text(
+                track.album,
+                color = Color.White.copy(alpha = 0.8f),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
+            )
+            IconButton(onClick = { onOpenSheet(SheetType.TRACK_MENU) }) {
+                Icon(Icons.Default.MoreHoriz, null, tint = Color.White)
+            }
+        }
+
+        TrackThumb(
+            bitmap = bitmap,
+            color = track.accentColor,
+            modifier = Modifier
+                .fillMaxWidth(0.88f)
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(28.dp))
+        )
+
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                track.title,
+                color = Color.White,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                track.artist,
+                color = Color.White.copy(alpha = 0.7f),
+                fontSize = 16.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!lyricsPreview.isNullOrBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    lyricsPreview,
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clickable { onOpenSheet(SheetType.LYRICS) }
+                )
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            Slider(
+                value = (positionMs.toFloat() / maxMs.toFloat()).coerceIn(0f, 1f),
+                onValueChange = { onSeek((it * maxMs).toLong()) },
+                colors = SliderDefaults.colors(
+                    thumbColor = Color.White,
+                    activeTrackColor = Color.White,
+                    inactiveTrackColor = Color.White.copy(alpha = 0.25f)
+                )
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(formatMs(positionMs), color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp)
+                Text(formatMs(track.durationMs), color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp)
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onPrev) {
+                    Icon(Icons.Default.SkipPrevious, null, tint = Color.White, modifier = Modifier.size(38.dp))
+                }
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(CircleShape)
+                        .background(Color.White)
+                        .clickable { onTogglePlay() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        null,
+                        tint = Color.Black,
+                        modifier = Modifier.size(38.dp)
+                    )
+                }
+                IconButton(onClick = onNext) {
+                    Icon(Icons.Default.SkipNext, null, tint = Color.White, modifier = Modifier.size(38.dp))
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .panchiwaGlass(CircleShape)
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Default.Lyrics,
+                    null,
+                    tint = Color.White.copy(alpha = 0.85f),
+                    modifier = Modifier.clickable { onOpenSheet(SheetType.LYRICS) }
+                )
+                Icon(
+                    Icons.Default.Equalizer,
+                    null,
+                    tint = Color.White.copy(alpha = 0.85f),
+                    modifier = Modifier.clickable { onOpenSheet(SheetType.SOUND) }
+                )
+                Icon(
+                    Icons.Default.Devices,
+                    null,
+                    tint = Color.White.copy(alpha = 0.85f),
+                    modifier = Modifier.clickable { onOpenSheet(SheetType.DEVICES) }
+                )
+                Icon(
+                    Icons.Default.QueueMusic,
+                    null,
+                    tint = Color.White.copy(alpha = 0.85f),
+                    modifier = Modifier.clickable { onOpenSheet(SheetType.QUEUE) }
+                )
+            }
+        }
+    }
+}
