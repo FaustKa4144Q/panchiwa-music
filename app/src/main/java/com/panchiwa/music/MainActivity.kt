@@ -614,6 +614,6 @@ private fun HomeTab(
 
         LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 175.dp),
+        contentPadding = PaddingValues(18.dp, 16.dp, 18.dp, 175.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
