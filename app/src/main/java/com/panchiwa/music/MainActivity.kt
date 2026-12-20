@@ -22,7 +22,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -33,16 +32,22 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.panchiwa.music.core.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 
 class MainActivity : ComponentActivity() {
     private val authCodeState = mutableStateOf<String?>(null)
@@ -100,6 +105,105 @@ private fun formatMs(ms: Long): String {
     return "%d:%02d".format(totalSec / 60, totalSec % 60)
 }
 
+private suspend fun seekSpotify(token: String, positionMs: Long) {
+    withContext(Dispatchers.IO) {
+        try {
+            val url = URL("https://api.spotify.com/v1/me/player/seek?position_ms=${positionMs.coerceAtLeast(0L)}")
+            val conn = url.openConnection() as HttpURLConnection
+            conn.requestMethod = "PUT"
+            conn.setRequestProperty("Authorization", "Bearer $token")
+            conn.setRequestProperty("Content-Length", "0")
+            conn.connectTimeout = 5000
+            conn.readTimeout = 5000
+            conn.responseCode
+            conn.disconnect()
+        } catch (_: Exception) { }
+    }
+}
+
+private data class SearchResponse(
+    val tracks: List<PanchiwaTrack>,
+    val error: String? = null
+)
+
+private suspend fun searchTracksDirect(token: String, query: String): SearchResponse {
+    return withContext(Dispatchers.IO) {
+        try {
+            val encoded = URLEncoder.encode(query, "UTF-8")
+            val url = URL("https://api.spotify.com/v1/search?q=$encoded&type=track&limit=15")
+            val conn = url.openConnection() as HttpURLConnection
+            conn.requestMethod = "GET"
+            conn.setRequestProperty("Authorization", "Bearer $token")
+            conn.connectTimeout = 7000
+            conn.readTimeout = 7000
+
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val errBody = try {
+                    conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+                } catch (_: Exception) { "" }
+                conn.disconnect()
+                val hint = when (code) {
+                    401 -> "Sesión expirada (401). Reconecta Spotify."
+                    403 -> "Spotify bloqueó la búsqueda (403)."
+                    429 -> "Demasiadas búsquedas seguidas (429). Espera unos segundos."
+                    else -> "Error HTTP $code ${errBody.take(60)}"
+                }
+                return@withContext SearchResponse(emptyList(), hint)
+            }
+
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            conn.disconnect()
+
+            val items = JSONObject(body).optJSONObject("tracks")?.optJSONArray("items")
+                ?: return@withContext SearchResponse(emptyList(), null)
+
+            val list = mutableListOf<PanchiwaTrack>()
+            for (i in 0 until items.length()) {
+                val obj = items.optJSONObject(i) ?: continue
+                val id = obj.optString("id")
+                val uri = obj.optString("uri")
+                val title = obj.optString("name")
+                val duration = obj.optLong("duration_ms", 0L)
+
+                val artistsArr = obj.optJSONArray("artists")
+                val artistNames = buildList {
+                    if (artistsArr != null) {
+                        for (j in 0 until artistsArr.length()) {
+                            val name = artistsArr.optJSONObject(j)?.optString("name")
+                            if (!name.isNullOrBlank()) add(name)
+                        }
+                    }
+                }.joinToString(", ").ifBlank { "Desconocido" }
+
+                val albumObj = obj.optJSONObject("album")
+                val albumName = albumObj?.optString("name").orEmpty().ifBlank { "Single" }
+                val imagesArr = albumObj?.optJSONArray("images")
+                val imgUrl = if (imagesArr != null && imagesArr.length() > 0) {
+                    imagesArr.optJSONObject(0)?.optString("url")
+                } else null
+
+                list.add(
+                    PanchiwaTrack(
+                        id = id,
+                        uri = uri,
+                        title = title,
+                        artist = artistNames,
+                        album = albumName,
+                        durationMs = duration,
+                        imageUrl = imgUrl,
+                        accentColor = Color(0xFF7B61FF),
+                        secondaryColor = Color(0xFF2C1838)
+                    )
+                )
+            }
+            SearchResponse(list, null)
+        } catch (e: Exception) {
+            SearchResponse(emptyList(), "Error de red: ${e.message ?: "desconocido"}")
+        }
+    }
+}
+
 @Composable
 fun PanchiwaRoot(
     authCode: String?,
@@ -121,6 +225,10 @@ fun PanchiwaRoot(
 
     var token by remember { mutableStateOf(prefs.getString("spotify_token", null)) }
     var refreshToken by remember { mutableStateOf(prefs.getString("spotify_refresh", null)) }
+    var onboardingDone by remember { mutableStateOf(prefs.getBoolean("onboarding_done", false)) }
+    var dynamicColors by remember { mutableStateOf(prefs.getBoolean("dynamic_colors", true)) }
+    var automixEnabled by remember { mutableStateOf(prefs.getBoolean("automix_enabled", true)) }
+
     var activeTab by remember { mutableStateOf(AppTab.HOME) }
     var showNowPlaying by remember { mutableStateOf(false) }
     var activeSheet by remember { mutableStateOf(SheetType.NONE) }
@@ -129,7 +237,7 @@ fun PanchiwaRoot(
     var playlists by remember { mutableStateOf<List<PanchiwaPlaylist>>(emptyList()) }
     var topTracks by remember { mutableStateOf(demoTracks) }
     var topArtists by remember { mutableStateOf<List<PanchiwaArtist>>(emptyList()) }
-    var queue by remember { mutableStateOf(demoTracks.drop(1)) }
+    var queue by remember { mutableStateOf<List<PanchiwaTrack>>(emptyList()) }
     var devices by remember { mutableStateOf<List<SpotifyDevice>>(emptyList()) }
     var selectedRange by remember { mutableStateOf(TimeRange.SHORT) }
 
@@ -145,8 +253,10 @@ fun PanchiwaRoot(
     var eqSettings by remember { mutableStateOf(EqSettings()) }
     var statusToast by remember { mutableStateOf<String?>(null) }
 
-    val animPrimary by animateColorAsState(primaryColor, tween(750), label = "c1")
-    val animSecondary by animateColorAsState(secondaryColor, tween(750), label = "c2")
+    val targetPrimary = if (dynamicColors) primaryColor else Color(0xFF7B61FF)
+    val targetSecondary = if (dynamicColors) secondaryColor else Color(0xFF1F1638)
+    val animPrimary by animateColorAsState(targetPrimary, tween(750), label = "c1")
+    val animSecondary by animateColorAsState(targetSecondary, tween(750), label = "c2")
 
     // PKCE exchange
     LaunchedEffect(authCode) {
@@ -162,9 +272,11 @@ fun PanchiwaRoot(
                 prefs.edit()
                     .putString("spotify_token", pair.first)
                     .putString("spotify_refresh", pair.second)
+                    .putBoolean("onboarding_done", true)
                     .apply()
                 token = pair.first
                 refreshToken = pair.second
+                onboardingDone = true
                 statusToast = "Spotify conectado"
             }
             onConsumeAuthCode()
@@ -178,6 +290,7 @@ fun PanchiwaRoot(
         if (recent.isNotEmpty()) {
             recentTracks = recent
             currentTrack = recent.first()
+            queue = recent.drop(1)
         }
         val pls = PanchiwaNetwork.fetchUserPlaylists(t, 30)
         if (pls.isNotEmpty()) playlists = pls
@@ -193,7 +306,6 @@ fun PanchiwaRoot(
 
         devices = PanchiwaNetwork.fetchDevices(t)
 
-        // Si falló todo por token expirado y tenemos refresh_token
         if (recent.isEmpty() && pls.isEmpty() && !refreshToken.isNullOrBlank()) {
             val refreshed = PanchiwaNetwork.refreshToken(BuildConfig.SPOTIFY_CLIENT_ID, refreshToken!!)
             if (refreshed != null) {
@@ -320,65 +432,88 @@ fun PanchiwaRoot(
         )
 
         Box(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
-            AnimatedContent(targetState = showNowPlaying, label = "rootMode") { inPlayer ->
-                if (inPlayer) {
-                    NowPlayingView(
-                        track = currentTrack,
-                        bitmap = currentBitmap,
-                        isPlaying = isPlaying,
-                        positionMs = positionMs,
-                        lyricsPreview = lyricsPayload.lines.lastOrNull { it.timeMs <= (positionMs + eqSettings.lyricsOffsetMs) }?.text,
-                        onSeek = { positionMs = it },
-                        onTogglePlay = { togglePlay() },
-                        onNext = { nextTrack() },
-                        onPrev = { prevTrack() },
-                        onBack = { showNowPlaying = false },
-                        onOpenSheet = { activeSheet = it }
-                    )
-                } else {
-                    MainTabsShell(
-                        activeTab = activeTab,
-                        onSelectTab = { activeTab = it },
-                        isConnected = token != null,
-                        token = token,
-                        recentTracks = recentTracks,
-                        playlists = playlists,
-                        topTracks = topTracks,
-                        topArtists = topArtists,
-                        selectedRange = selectedRange,
-                        onSelectRange = { selectedRange = it },
-                        onSaveTopPlaylist = {
-                            val t = token
-                            if (t == null) {
-                                onConnectSpotify()
-                            } else {
-                                scope.launch {
-                                    val ok = PanchiwaNetwork.saveTracksAsPlaylist(
-                                        t,
-                                        "Panchiwa Replay · ${selectedRange.label}",
-                                        topTracks
-                                    )
-                                    statusToast = if (ok) "Playlist guardada en Spotify" else "No se pudo guardar"
+            if (!onboardingDone) {
+                OnboardingFlow(
+                    dynamicColors = dynamicColors,
+                    automixEnabled = automixEnabled,
+                    onToggleDynamic = {
+                        dynamicColors = it
+                        prefs.edit().putBoolean("dynamic_colors", it).apply()
+                    },
+                    onToggleAutomix = {
+                        automixEnabled = it
+                        prefs.edit().putBoolean("automix_enabled", it).apply()
+                    },
+                    onConnectSpotify = { onConnectSpotify() },
+                    onFinish = {
+                        prefs.edit().putBoolean("onboarding_done", true).apply()
+                        onboardingDone = true
+                    }
+                )
+            } else {
+                AnimatedContent(targetState = showNowPlaying, label = "rootMode") { inPlayer ->
+                    if (inPlayer) {
+                        NowPlayingView(
+                            track = currentTrack,
+                            bitmap = currentBitmap,
+                            isPlaying = isPlaying,
+                            positionMs = positionMs,
+                            lyricsPreview = lyricsPayload.lines.lastOrNull { it.timeMs <= (positionMs + eqSettings.lyricsOffsetMs) }?.text,
+                            onSeek = { positionMs = it },
+                            onSeekFinished = { ms ->
+                                token?.let { t -> scope.launch { seekSpotify(t, ms) } }
+                            },
+                            onTogglePlay = { togglePlay() },
+                            onNext = { nextTrack() },
+                            onPrev = { prevTrack() },
+                            onBack = { showNowPlaying = false },
+                            onOpenSheet = { activeSheet = it }
+                        )
+                    } else {
+                        MainTabsShell(
+                            activeTab = activeTab,
+                            onSelectTab = { activeTab = it },
+                            isConnected = token != null,
+                            token = token,
+                            recentTracks = recentTracks,
+                            playlists = playlists,
+                            topTracks = topTracks,
+                            topArtists = topArtists,
+                            selectedRange = selectedRange,
+                            onSelectRange = { selectedRange = it },
+                            onSaveTopPlaylist = {
+                                val t = token
+                                if (t == null) {
+                                    onConnectSpotify()
+                                } else {
+                                    scope.launch {
+                                        val ok = PanchiwaNetwork.saveTracksAsPlaylist(
+                                            t,
+                                            "Panchiwa Replay · ${selectedRange.label}",
+                                            topTracks
+                                        )
+                                        statusToast = if (ok) "Playlist guardada en Spotify" else "No se pudo guardar"
+                                    }
                                 }
-                            }
-                        },
-                        currentTrack = currentTrack,
-                        currentBitmap = currentBitmap,
-                        isPlaying = isPlaying,
-                        onSelectTrack = { playTrack(it) },
-                        onSelectPlaylist = { pl ->
-                            token?.let { t ->
-                                scope.launch {
-                                    PanchiwaNetwork.playUri(t, pl.uri)
-                                    statusToast = "Reproduciendo ${pl.name}"
+                            },
+                            currentTrack = currentTrack,
+                            currentBitmap = currentBitmap,
+                            isPlaying = isPlaying,
+                            onSelectTrack = { playTrack(it) },
+                            onSelectPlaylist = { pl ->
+                                token?.let { t ->
+                                    scope.launch {
+                                        PanchiwaNetwork.playUri(t, pl.uri)
+                                        statusToast = "Reproduciendo ${pl.name}"
+                                    }
                                 }
-                            }
-                        },
-                        onTogglePlay = { togglePlay() },
-                        onNext = { nextTrack() },
-                        onOpenPlayer = { showNowPlaying = true },
-                        onConnectSpotify = onConnectSpotify
-                    )
+                            },
+                            onTogglePlay = { togglePlay() },
+                            onNext = { nextTrack() },
+                            onOpenPlayer = { showNowPlaying = true },
+                            onConnectSpotify = onConnectSpotify
+                        )
+                    }
                 }
             }
         }
@@ -393,7 +528,10 @@ fun PanchiwaRoot(
                 offsetMs = eqSettings.lyricsOffsetMs,
                 isPlaying = isPlaying,
                 onOffsetChange = { eqSettings = eqSettings.copy(lyricsOffsetMs = it) },
-                onSeek = { positionMs = it },
+                onSeek = { ms ->
+                    positionMs = ms
+                    token?.let { t -> scope.launch { seekSpotify(t, ms) } }
+                },
                 onTogglePlay = { togglePlay() },
                 onClose = { activeSheet = SheetType.NONE }
             )
@@ -441,7 +579,7 @@ fun PanchiwaRoot(
             SheetType.NONE -> {}
         }
 
-        // Toast flotante (abajo sobre el mini-reproductor para no tapar el álbum)
+        // Toast flotante (abajo sobre el mini-reproductor)
         statusToast?.let { msg ->
             Box(
                 modifier = Modifier
@@ -454,6 +592,196 @@ fun PanchiwaRoot(
                 Text(msg, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
         }
+    }
+}
+
+// ---------- ONBOARDING ESTILO VOXTRONA ----------
+@Composable
+private fun OnboardingFlow(
+    dynamicColors: Boolean,
+    automixEnabled: Boolean,
+    onToggleDynamic: (Boolean) -> Unit,
+    onToggleAutomix: (Boolean) -> Unit,
+    onConnectSpotify: () -> Unit,
+    onFinish: () -> Unit
+) {
+    var step by remember { mutableIntStateOf(0) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 24.dp, vertical = 32.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        // Indicador de pasos
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            repeat(3) { idx ->
+                Box(
+                    modifier = Modifier
+                        .height(5.dp)
+                        .width(if (idx == step) 28.dp else 10.dp)
+                        .clip(CircleShape)
+                        .background(if (idx == step) Color.White else Color.White.copy(alpha = 0.25f))
+                )
+            }
+        }
+
+        AnimatedContent(targetState = step, label = "onboardingStep", modifier = Modifier.weight(1f)) { currentStep ->
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                when (currentStep) {
+                    0 -> {
+                        Box(
+                            modifier = Modifier
+                                .size(110.dp)
+                                .clip(RoundedCornerShape(32.dp))
+                                .background(
+                                    Brush.linearGradient(listOf(Color(0xFF7B61FF), Color(0xFFD49A3A)))
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.MusicNote, null, tint = Color.White, modifier = Modifier.size(54.dp))
+                        }
+                        Spacer(Modifier.height(28.dp))
+                        Text(
+                            "Te damos la bienvenida\na Panchiwa",
+                            color = Color.White,
+                            fontSize = 30.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            lineHeight = 36.sp
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            "Tu música con cristal líquido, colores dinámicos y letras sincronizadas.",
+                            color = Color.White.copy(alpha = 0.7f),
+                            fontSize = 15.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                    1 -> {
+                        Text(
+                            "Hazla tuya",
+                            color = Color.White,
+                            fontSize = 30.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "Personaliza cómo se ve y se siente el reproductor.",
+                            color = Color.White.copy(alpha = 0.7f),
+                            fontSize = 15.sp,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(28.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                            OnboardingSwitchRow(
+                                title = "Colores dinámicos",
+                                subtitle = "El fondo cambia según la portada",
+                                checked = dynamicColors,
+                                onCheckedChange = onToggleDynamic
+                            )
+                            OnboardingSwitchRow(
+                                title = "Automix",
+                                subtitle = "Transiciones suaves entre canciones",
+                                checked = automixEnabled,
+                                onCheckedChange = onToggleAutomix
+                            )
+                        }
+                    }
+                    else -> {
+                        Box(
+                            modifier = Modifier
+                                .size(92.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF1DB954).copy(alpha = 0.2f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.LibraryMusic, null, tint = Color(0xFF1DB954), modifier = Modifier.size(44.dp))
+                        }
+                        Spacer(Modifier.height(24.dp))
+                        Text(
+                            "Trae tu biblioteca",
+                            color = Color.White,
+                            fontSize = 30.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            "Conecta tu cuenta de Spotify para ver tus playlists, Replay y controlar tu música.",
+                            color = Color.White.copy(alpha = 0.7f),
+                            fontSize = 15.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            if (step < 2) {
+                Button(
+                    onClick = { step++ },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
+                    modifier = Modifier.fillMaxWidth().height(54.dp)
+                ) {
+                    Text(if (step == 0) "Empezar" else "Continuar", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                }
+            } else {
+                Button(
+                    onClick = { onConnectSpotify() },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1DB954), contentColor = Color.Black),
+                    modifier = Modifier.fillMaxWidth().height(54.dp)
+                ) {
+                    Text("Conectar Spotify", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                }
+                TextButton(onClick = onFinish) {
+                    Text("Ahora no", color = Color.White.copy(alpha = 0.75f), fontSize = 14.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnboardingSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .panchiwaGlass(RoundedCornerShape(20.dp))
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, color = Color.White.copy(alpha = 0.65f), fontSize = 13.sp)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = Color(0xFF7B61FF)
+            )
+        )
     }
 }
 
@@ -638,7 +966,7 @@ private fun NetworkTrackThumb(imageUrl: String?, color: Color, modifier: Modifie
     TrackThumb(bitmap = bmp, color = color, modifier = modifier)
 }
 
-// ---------- TAB 1: INICIO (2x4 SPOTIFY + RECIENTES VOXTRONA) ----------
+// ---------- TAB 1: INICIO ----------
 @Composable
 private fun HomeTab(
     isConnected: Boolean,
@@ -1053,7 +1381,7 @@ private fun LibraryTab(
     }
 }
 
-// ---------- TAB 4: BUSCAR ----------
+// ---------- TAB 4: BUSCAR (CON TARJETAS DE ÁNIMO + BÚSQUEDA DIRECTA) ----------
 @Composable
 private fun SearchTab(
     token: String?,
@@ -1061,6 +1389,7 @@ private fun SearchTab(
 ) {
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<PanchiwaTrack>>(emptyList()) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
     var isSearching by remember { mutableStateOf(false) }
 
     LaunchedEffect(query, token) {
@@ -1068,12 +1397,16 @@ private fun SearchTab(
         val q = query.trim()
         if (q.length < 2) {
             results = emptyList()
+            errorMsg = null
             isSearching = false
             return@LaunchedEffect
         }
         isSearching = true
+        errorMsg = null
         delay(450L)
-        results = PanchiwaNetwork.searchTracks(t, q)
+        val res = searchTracksDirect(t, q)
+        results = res.tracks
+        errorMsg = res.error
         isSearching = false
     }
 
@@ -1129,6 +1462,22 @@ private fun SearchTab(
                     CircularProgressIndicator(color = Color(0xFF7B61FF), modifier = Modifier.size(28.dp))
                 }
             }
+        } else if (errorMsg != null) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .panchiwaGlass(RoundedCornerShape(16.dp))
+                        .padding(14.dp)
+                ) {
+                    Text(
+                        errorMsg!!,
+                        color = Color(0xFFFFB4A2),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
         } else if (query.trim().length >= 2 && results.isEmpty()) {
             item {
                 Text(
@@ -1138,12 +1487,47 @@ private fun SearchTab(
                 )
             }
         } else if (results.isEmpty()) {
+            val moodCards = listOf(
+                "Calma" to Pair(Color(0xFF1E3A5F), Color(0xFF3A7CA5)),
+                "Concentración" to Pair(Color(0xFF2D1E4E), Color(0xFF6B4E9B)),
+                "Ejercicio" to Pair(Color(0xFF6B1D1D), Color(0xFFC0392B)),
+                "Energía" to Pair(Color(0xFF7D4E00), Color(0xFFD68910)),
+                "Fiesta" to Pair(Color(0xFF4A1942), Color(0xFF9B59B6)),
+                "Triste" to Pair(Color(0xFF1B2631), Color(0xFF4A607A))
+            )
             item {
                 Text(
-                    "Escribe el nombre de una canción o artista.",
-                    color = Color.White.copy(alpha = 0.65f),
-                    fontSize = 13.sp
+                    "Explorar por ánimo",
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
                 )
+            }
+            items(moodCards.chunked(2)) { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    pair.forEach { (mood, colors) ->
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(92.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Brush.linearGradient(listOf(colors.first, colors.second)))
+                                .clickable { query = mood }
+                                .padding(14.dp),
+                            contentAlignment = Alignment.BottomStart
+                        ) {
+                            Text(
+                                mood,
+                                color = Color.White,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
             }
         } else {
             items(results) { track ->
@@ -1198,6 +1582,7 @@ private fun NowPlayingView(
     positionMs: Long,
     lyricsPreview: String?,
     onSeek: (Long) -> Unit,
+    onSeekFinished: (Long) -> Unit,
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
     onPrev: () -> Unit,
@@ -1205,6 +1590,9 @@ private fun NowPlayingView(
     onOpenSheet: (SheetType) -> Unit
 ) {
     val maxMs = track.durationMs.coerceAtLeast(1L)
+    var isDragging by remember { mutableStateOf(false) }
+    var dragPosition by remember { mutableFloatStateOf(0f) }
+    val sliderValue = if (isDragging) dragPosition else (positionMs.toFloat() / maxMs.toFloat()).coerceIn(0f, 1f)
 
     Column(
         modifier = Modifier
@@ -1275,8 +1663,18 @@ private fun NowPlayingView(
             Spacer(Modifier.height(14.dp))
 
             Slider(
-                value = (positionMs.toFloat() / maxMs.toFloat()).coerceIn(0f, 1f),
-                onValueChange = { onSeek((it * maxMs).toLong()) },
+                value = sliderValue,
+                onValueChange = {
+                    isDragging = true
+                    dragPosition = it
+                    onSeek((it * maxMs).toLong())
+                },
+                onValueChangeFinished = {
+                    val targetMs = (dragPosition * maxMs).toLong()
+                    isDragging = false
+                    onSeek(targetMs)
+                    onSeekFinished(targetMs)
+                },
                 colors = SliderDefaults.colors(
                     thumbColor = Color.White,
                     activeTrackColor = Color.White,
