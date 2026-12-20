@@ -441,12 +441,13 @@ fun PanchiwaRoot(
             SheetType.NONE -> {}
         }
 
-        // Toast flotante
+        // Toast flotante (abajo sobre el mini-reproductor para no tapar el álbum)
         statusToast?.let { msg ->
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 54.dp)
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 190.dp)
+                    .background(Color(0xFF14141A).copy(alpha = 0.94f), CircleShape)
                     .panchiwaGlass(CircleShape)
                     .padding(horizontal = 18.dp, vertical = 10.dp)
             ) {
@@ -511,6 +512,23 @@ private fun MainTabsShell(
             )
         }
 
+        // Degradado oscuro inferior para evitar que las listas se trasluzcan
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(210.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.Transparent,
+                            Color(0xFF08080B).copy(alpha = 0.82f),
+                            Color(0xFF08080B).copy(alpha = 0.96f)
+                        )
+                    )
+                )
+        )
+
         // Mini-reproductor flotante + Barra Liquid Glass con Buscar separado
         Column(
             modifier = Modifier
@@ -522,6 +540,7 @@ private fun MainTabsShell(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .background(Color(0xFF111116).copy(alpha = 0.88f), RoundedCornerShape(26.dp))
                     .panchiwaGlass(RoundedCornerShape(26.dp))
                     .clickable { onOpenPlayer() }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -531,7 +550,7 @@ private fun MainTabsShell(
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(currentTrack.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(currentTrack.artist, color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(currentTrack.artist, color = Color.White.copy(alpha = 0.72f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 IconButton(onClick = onTogglePlay) {
                     Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, null, tint = Color.White)
@@ -549,6 +568,7 @@ private fun MainTabsShell(
                 Row(
                     modifier = Modifier
                         .weight(1f)
+                        .background(Color(0xFF111116).copy(alpha = 0.90f), CircleShape)
                         .panchiwaGlass(CircleShape)
                         .padding(horizontal = 20.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -564,7 +584,7 @@ private fun MainTabsShell(
                         .size(56.dp)
                         .then(
                             if (activeTab == AppTab.SEARCH) Modifier.clip(CircleShape).background(Color(0xFF7B61FF))
-                            else Modifier.panchiwaGlass(CircleShape)
+                            else Modifier.background(Color(0xFF111116).copy(alpha = 0.90f), CircleShape).panchiwaGlass(CircleShape)
                         )
                         .clickable { onSelectTab(AppTab.SEARCH) },
                     contentAlignment = Alignment.Center
@@ -598,6 +618,26 @@ private fun TrackThumb(bitmap: ImageBitmap?, color: Color, modifier: Modifier) {
     }
 }
 
+private val thumbCache = mutableMapOf<String, ImageBitmap>()
+
+@Composable
+private fun NetworkTrackThumb(imageUrl: String?, color: Color, modifier: Modifier) {
+    var bmp by remember(imageUrl) { mutableStateOf(imageUrl?.let { thumbCache[it] }) }
+
+    LaunchedEffect(imageUrl) {
+        if (imageUrl != null && bmp == null) {
+            val (loaded, _, _) = PanchiwaNetwork.loadBitmapAndPalette(imageUrl)
+            if (loaded != null) {
+                val img = loaded.asImageBitmap()
+                thumbCache[imageUrl] = img
+                bmp = img
+            }
+        }
+    }
+
+    TrackThumb(bitmap = bmp, color = color, modifier = modifier)
+}
+
 // ---------- TAB 1: INICIO (2x4 SPOTIFY + RECIENTES VOXTRONA) ----------
 @Composable
 private fun HomeTab(
@@ -612,7 +652,7 @@ private fun HomeTab(
     val moods = listOf("Todo", "Relax", "Para dormir", "Fiesta")
     var selectedMood by remember { mutableStateOf("Todo") }
 
-           LazyColumn(
+    LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(18.dp, 16.dp, 18.dp, 175.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -732,8 +772,8 @@ private fun HomeTab(
                     .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TrackThumb(
-                    bitmap = null,
+                NetworkTrackThumb(
+                    imageUrl = track.imageUrl,
                     color = track.accentColor,
                     modifier = Modifier.size(50.dp).clip(RoundedCornerShape(10.dp))
                 )
@@ -886,8 +926,8 @@ private fun ReplayTab(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.width(28.dp)
                 )
-                TrackThumb(
-                    bitmap = null,
+                NetworkTrackThumb(
+                    imageUrl = track.imageUrl,
                     color = track.accentColor,
                     modifier = Modifier.size(46.dp).clip(RoundedCornerShape(10.dp))
                 )
@@ -1020,47 +1060,131 @@ private fun SearchTab(
     onSelectTrack: (PanchiwaTrack) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<PanchiwaTrack>>(emptyList()) }
+    var isSearching by remember { mutableStateOf(false) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 18.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+    LaunchedEffect(query, token) {
+        val t = token ?: return@LaunchedEffect
+        val q = query.trim()
+        if (q.length < 2) {
+            results = emptyList()
+            isSearching = false
+            return@LaunchedEffect
+        }
+        isSearching = true
+        delay(450L)
+        results = PanchiwaNetwork.searchTracks(t, q)
+        isSearching = false
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(18.dp, 16.dp, 18.dp, 175.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            "Buscar",
-            color = Color.White,
-            fontSize = 28.sp,
-            fontWeight = FontWeight.Bold
-        )
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            placeholder = { Text("Buscar canción o artista...", color = Color.White.copy(alpha = 0.5f)) },
-            leadingIcon = { Icon(Icons.Default.Search, null, tint = Color.White.copy(alpha = 0.7f)) },
-            singleLine = true,
-            shape = RoundedCornerShape(20.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedTextColor = Color.White,
-                unfocusedTextColor = Color.White,
-                focusedBorderColor = Color(0xFF7B61FF),
-                unfocusedBorderColor = Color.White.copy(alpha = 0.25f)
-            ),
-            modifier = Modifier.fillMaxWidth()
-        )
+        item {
+            Text(
+                "Buscar",
+                color = Color.White,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        item {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Buscar canción o artista...", color = Color.White.copy(alpha = 0.5f)) },
+                leadingIcon = { Icon(Icons.Default.Search, null, tint = Color.White.copy(alpha = 0.7f)) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Default.Close, null, tint = Color.White.copy(alpha = 0.7f))
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(20.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White,
+                    focusedBorderColor = Color(0xFF7B61FF),
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.25f)
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
         if (token == null) {
-            Text(
-                "Conecta Spotify para buscar en el catálogo completo.",
-                color = Color.White.copy(alpha = 0.65f),
-                fontSize = 13.sp
-            )
+            item {
+                Text(
+                    "Conecta Spotify para buscar en el catálogo completo.",
+                    color = Color.White.copy(alpha = 0.65f),
+                    fontSize = 13.sp
+                )
+            }
+        } else if (isSearching) {
+            item {
+                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Color(0xFF7B61FF), modifier = Modifier.size(28.dp))
+                }
+            }
+        } else if (query.trim().length >= 2 && results.isEmpty()) {
+            item {
+                Text(
+                    "No encontré resultados para \"${query.trim()}\".",
+                    color = Color.White.copy(alpha = 0.65f),
+                    fontSize = 13.sp
+                )
+            }
+        } else if (results.isEmpty()) {
+            item {
+                Text(
+                    "Escribe el nombre de una canción o artista.",
+                    color = Color.White.copy(alpha = 0.65f),
+                    fontSize = 13.sp
+                )
+            }
         } else {
-            Text(
-                if (query.isBlank()) "Escribe el nombre de una canción o artista."
-                else "Listo para buscar \"$query\".",
-                color = Color.White.copy(alpha = 0.65f),
-                fontSize = 13.sp
-            )
+            items(results) { track ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .panchiwaGlass(RoundedCornerShape(16.dp))
+                        .clickable { onSelectTrack(track) }
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    NetworkTrackThumb(
+                        imageUrl = track.imageUrl,
+                        color = track.accentColor,
+                        modifier = Modifier.size(48.dp).clip(RoundedCornerShape(10.dp))
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            track.title,
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            track.artist,
+                            color = Color.White.copy(alpha = 0.65f),
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        formatMs(track.durationMs),
+                        color = Color.White.copy(alpha = 0.55f),
+                        fontSize = 12.sp
+                    )
+                }
+            }
         }
     }
 }
