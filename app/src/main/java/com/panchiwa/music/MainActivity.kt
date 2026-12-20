@@ -612,6 +612,8 @@ private fun HomeTab(
     val moods = listOf("Todo", "Relax", "Para dormir", "Fiesta")
     var selectedMood by remember { mutableStateOf("Todo") }
 
-    LazyColumn(
+        LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 175.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
